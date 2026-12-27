@@ -479,7 +479,19 @@ def _verificar_backup_401():
         if any(c.isspace() for c in valor):
             return 'B04'
         if not valor.startswith('github_pat_'):
-            return 'B05' if 'github_pat_' not in valor else 'B06'
+            if valor.startswith('ghp_'):
+                return 'B16'
+            if valor.lower() in ('tokengithub', 'tokengithub.txt', 'loteria-pro-backup-2026'):
+                return 'B17'
+            if valor.startswith(('gho_', 'ghs_', 'ghu_', 'ghr_')):
+                return 'B18'
+            if valor.lower().startswith('github_pat_'):
+                return 'B19'
+            if re.fullmatch(r'[A-Za-z0-9]{22}_[A-Za-z0-9]{59}',valor):
+                return 'B20'
+            if re.fullmatch(r'[0-9a-fA-F]{64}',valor):
+                return 'B21'
+            return 'B22' if 'github_pat_' not in valor else 'B06'
         if valor.count('github_pat_') != 1:
             return 'B07'
         if not re.fullmatch(r'[A-Za-z0-9_]+', valor):
