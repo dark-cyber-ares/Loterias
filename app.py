@@ -460,7 +460,17 @@ def github_endpoint():
 
 
 def github_headers():
-    token = st.secrets.get('GITHUB_TOKEN', '').strip()
+    # Aceitar apenas uma credencial. Nunca incluir o valor em mensagens de erro.
+    raw = st.secrets.get('GITHUB_TOKEN', '')
+    erro = 'Credencial do backup em formato inválido. Sincronização cancelada.'
+    if not isinstance(raw, str):
+        raise RuntimeError(erro)
+    token = re.sub(r'[\s\u00ad\u200b-\u200f\u2060\ufeff]', '', raw)
+    token = re.sub(r'^GITHUB_TOKEN=', '', token).strip('"\'“”‘’«»')
+    if not re.fullmatch(r'(?:github_pat_|gh[pousr]_)[a-zA-Z0-9_]+', token):
+        raise RuntimeError(erro)
+    if token.count('github_pat_') > 1:
+        raise RuntimeError(erro)
     return {'Authorization': f'Bearer {token}', 'Accept': 'application/vnd.github+json',
             'X-GitHub-Api-Version': '2022-11-28'}
 
@@ -509,19 +519,21 @@ def github_mesclar(destino, origem):
 
 
 def github_restaurar():
-    if not st.secrets.get('GITHUB_TOKEN', '').strip():
+    if not st.secrets.get('GITHUB_TOKEN'):
         st.session_state.github_status = 'Configure GITHUB_TOKEN nos Secrets.'
         return
     try:
         remoto, _ = github_ler()
         n = github_mesclar(st.session_state.historicos, remoto)
         st.session_state.github_status = f'Histórico recuperado: {n} registros adicionais.'
-    except (requests.RequestException, RuntimeError, ValueError) as exc:
+    except (requests.RequestException, ValueError):
+        st.session_state.github_status = 'Falha de comunicação com o GitHub ou resposta inválida.'
+    except RuntimeError as exc:
         st.session_state.github_status = f'Falha na recuperação: {exc}'
 
 
 def github_salvar():
-    if not st.secrets.get('GITHUB_TOKEN', '').strip():
+    if not st.secrets.get('GITHUB_TOKEN'):
         st.session_state.github_status = 'Configure GITHUB_TOKEN nos Secrets.'
         return False
     try:
@@ -554,7 +566,9 @@ def github_salvar():
                 return True
             if r.status_code not in (409, 422) or tentativa == 1:
                 raise RuntimeError(f'Falha ao salvar: HTTP {r.status_code}')
-    except (requests.RequestException, RuntimeError, ValueError) as exc:
+    except (requests.RequestException, ValueError):
+        st.session_state.github_status = 'Falha de comunicação com o GitHub ou resposta inválida.'
+    except RuntimeError as exc:
         st.session_state.github_status = f'Falha no backup: {exc}'
     return False
 
