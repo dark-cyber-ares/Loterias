@@ -473,7 +473,7 @@ def github_ler():
                              headers=github_headers(), timeout=(5, 15))
         if check.status_code != 200:
             raise RuntimeError('Repositório inacessível: confira token e permissões.')
-        return {}, None
+        raise RuntimeError('Arquivo de histórico ausente. Gravação cancelada.')
     if r.status_code != 200:
         raise RuntimeError(f'Erro ao ler GitHub: HTTP {r.status_code}')
     info = r.json()
@@ -481,7 +481,7 @@ def github_ler():
         payload = json.loads(base64.b64decode(info['content']).decode('utf-8'))
     except (KeyError, ValueError, TypeError, UnicodeDecodeError) as exc:
         raise RuntimeError('Backup remoto ilegível; preservado sem alterações.') from exc
-    if payload.get('formato') != 'LoterIA-Pro-4.2' or not isinstance(payload.get('historicos'), dict):
+    if not isinstance(payload, dict) or payload.get('formato') != 'LoterIA-Pro-4.2' or not isinstance(payload.get('historicos'), dict):
         raise RuntimeError('Formato remoto incompatível; preservado sem alterações.')
     hist = {}
     for mod_, lista in payload['historicos'].items():
@@ -491,6 +491,8 @@ def github_ler():
         for dado in lista:
             if not resultado_validado(mod_, dado):
                 raise RuntimeError('Resultado remoto inválido; preservado sem alterações.')
+            if dado['numero'] in hist[mod_]:
+                raise RuntimeError('Concurso duplicado no histórico remoto. Gravação cancelada.')
             hist[mod_][dado['numero']] = dado
     return hist, info['sha']
 
@@ -526,7 +528,11 @@ def github_salvar():
         for tentativa in range(2):
             remoto, sha = github_ler()
             github_mesclar(st.session_state.historicos, remoto)
-            local = {m: v for m, v in st.session_state.historicos.items() if v}
+            # Preservar o remoto e incluir apenas consultas do servidor.
+            if not sha:
+                raise RuntimeError('Histórico remoto ausente. Gravação cancelada.')
+            local = {m: dict(v) for m, v in remoto.items()}
+            github_mesclar(local, st.session_state.get('consultas_para_backup', {}))
             for m, concursos in local.items():
                 if any(not resultado_validado(m, d) for d in concursos.values()):
                     raise RuntimeError('Histórico local inválido; não foi salvo.')
@@ -558,6 +564,11 @@ if 'github_inicial_executado' not in st.session_state:
     github_restaurar()
 
 
+def registrar_consulta_backup(modalidade, registro):
+    consultas = st.session_state.setdefault('consultas_para_backup', {})
+    consultas.setdefault(modalidade, {})[registro['numero']] = dict(registro)
+
+
 def atualizar_todas_modalidades(permitir_alternativa=True):
     """Consulta as oito modalidades e completa lacunas recentes sem apagar históricos."""
     instante = datetime.now().astimezone().strftime('%d/%m/%Y %H:%M:%S %Z')
@@ -584,6 +595,7 @@ def atualizar_todas_modalidades(permitir_alternativa=True):
                     dado = dict(resultado['dados'])
                     dado['_fonte'] = resultado['fonte']
                     existentes[numero] = dado
+                    registrar_consulta_backup(modalidade, dado)
                     novos += 1
                 except (RuntimeError, requests.RequestException, ValueError) as exc:
                     falhas.append(f'{numero}: {exc}')
@@ -632,7 +644,7 @@ with st.expander('☁️ Backup automático no GitHub', expanded=True):
     if st.button('☁️ Sincronizar histórico agora'):
         github_salvar()
         st.rerun()
-    st.caption('A sincronização ocorre ao importar ou consultar novos resultados; não funciona com o app fechado.')
+    st.caption('A sincronização inclui apenas consultas do aplicativo. Os arquivos importados ficam nesta sessão.')
 
 with st.expander('💾 Salvar ou restaurar histórico (backup portátil)', expanded=False):
     st.caption('O backup contém somente os concursos que estão na memória desta sessão. Confira os totais antes de baixar.')
@@ -652,6 +664,7 @@ with st.expander('💾 Salvar ou restaurar histórico (backup portátil)', expan
                        json.dumps(backup, ensure_ascii=False, indent=2).encode('utf-8'),
                        'loteria_backup.json', 'application/json', disabled=total_backup == 0)
     st.caption('Atenção: o arquivo novo não recupera históricos de sessões anteriores que já foram perdidos.')
+    st.caption('A importação fica nesta sessão. O backup compartilhado recebe apenas consultas do aplicativo.')
     enviado = st.file_uploader('Restaurar backup JSON', type=['json'])
     if enviado is not None and st.button('Validar e importar backup'):
         try:
@@ -669,9 +682,7 @@ with st.expander('💾 Salvar ou restaurar histórico (backup portátil)', expan
                         validos += 1
                     else:
                         rejeitados += 1
-            if validos:
-                github_salvar()
-            st.session_state.backup_import_msg = f'{validos} registros importados; {rejeitados} rejeitados. Confira o resumo atualizado abaixo.'
+            st.session_state.backup_import_msg = f'{validos} registros importados apenas nesta sessão, {rejeitados} rejeitados. Confira o resumo atualizado abaixo.'
             st.rerun()
         except (ValueError, TypeError, json.JSONDecodeError, AttributeError) as e:
             st.error(f'Backup inválido: {e}')
@@ -690,6 +701,7 @@ if consultar:
         d = dict(retorno['dados'])
         d['_fonte'] = retorno['fonte']
         st.session_state.historicos.setdefault(mod, {})[d['numero']] = d
+        registrar_consulta_backup(mod, d)
         st.session_state[f'ultimo_{mod}'] = d
         st.session_state[f'hora_{mod}'] = datetime.now().astimezone().strftime('%d/%m/%Y %H:%M:%S')
         github_salvar()
@@ -734,6 +746,7 @@ with aba_hist:
                     d = dict(ret['dados'])
                     d['_fonte'] = ret['fonte']
                     st.session_state.historicos.setdefault(mod, {})[concurso] = d
+                    registrar_consulta_backup(mod, d)
                     ok += 1
                 except RuntimeError as e:
                     falhas[concurso] = str(e)
