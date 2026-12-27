@@ -465,9 +465,44 @@ def github_headers():
             'X-GitHub-Api-Version': '2022-11-28'}
 
 
+@st.cache_data(ttl=600, show_spinner=False)
+def _verificar_backup_401():
+    # Códigos temporários de diagnóstico. Não registrar credenciais nem respostas.
+    try:
+        valor = st.secrets.get('GITHUB_TOKEN', '').strip()
+        if not valor:
+            return 'B01'
+        if 'GITHUB_TOKEN' in valor or valor.lower().startswith(('bearer ', 'token ')):
+            return 'B02'
+        if '"' in valor or "'" in valor:
+            return 'B03'
+        if any(c.isspace() for c in valor):
+            return 'B04'
+        if not valor.startswith('github_pat_'):
+            return 'B05' if 'github_pat_' not in valor else 'B06'
+        if valor.count('github_pat_') != 1:
+            return 'B07'
+        if not re.fullmatch(r'[A-Za-z0-9_]+', valor):
+            return 'B08'
+        tipo = 'A' if re.fullmatch(r'github_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59}', valor) else ('C' if len(valor)<93 else 'D')
+        with requests.get('https://api.github.com/user', headers=github_headers(),
+                          allow_redirects=False, timeout=(4, 8)) as resp:
+            if resp.request.headers.get('Authorization') != github_headers()['Authorization']:
+                return 'B09'
+            if resp.status_code == 200:
+                return 'B10' if resp.json().get('login','').lower() == GITHUB_OWNER else 'B11'
+            if resp.status_code == 401:
+                return tipo + '12' if resp.json().get('message') == 'Bad credentials' else tipo + '13'
+            return 'B14'
+    except Exception:
+        return 'B15'
+
+
 def github_ler():
     r = requests.get(github_endpoint(), headers=github_headers(),
                      params={'ref': GITHUB_BRANCH}, timeout=(5, 20))
+    if r.status_code == 401:
+        raise RuntimeError('Erro ao ler GitHub: HTTP 401 • ' + _verificar_backup_401())
     if r.status_code == 404:
         check = requests.get(f'https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}',
                              headers=github_headers(), timeout=(5, 15))
